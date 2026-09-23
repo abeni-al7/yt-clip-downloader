@@ -16,7 +16,9 @@ mkdirSync(outDir, { recursive: true });
 const VIDEO = process.env.YTCLIP_E2E_VIDEO || "aqz-KE-bpKQ"; // Big Buck Bunny, 10:35, CC-BY
 const CASES = [
   { format: "mp4", quality: "720", start: "1:00", end: "1:15", expectVideo: "h264", expectAudio: "aac" },
+  { format: "mp4", quality: "480", audio: "without", start: "1:00", end: "1:10", expectVideo: "h264", expectAudio: null },
   { format: "webm", quality: "720", start: "2:00", end: "2:10", expectVideo: "vp9", expectAudio: "opus" },
+  { format: "webm", quality: "720", audio: "without", start: "2:00", end: "2:10", expectVideo: "vp9", expectAudio: null },
   { format: "mp3", start: "0:30", end: "0:45", expectVideo: null, expectAudio: "mp3" },
   { format: "m4a", start: "0:30", end: "0:40", expectVideo: null, expectAudio: "aac" },
   { format: "opus", start: "0:30", end: "0:40", expectVideo: null, expectAudio: "opus" },
@@ -73,6 +75,7 @@ try {
     const started = Date.now();
     await page.selectOption("#format", c.format);
     if (c.quality) await page.selectOption("#quality", c.quality);
+    if (c.quality) await page.check(`input[name="audio"][value="${c.audio || "with"}"]`);
     await page.fill("#start", c.start);
     await page.fill("#end", c.end);
     const estimate = await page.locator("#estimate").textContent();
@@ -88,14 +91,15 @@ try {
     const [h2, m2, s2 = 0] = [0, ...c.end.split(":").map(Number)].slice(-3);
     const requested = h2 * 3600 + m2 * 60 + s2 - (h1 * 3600 + m1 * 60 + s1);
     const okVideo = c.expectVideo ? info.video?.codec_name === c.expectVideo && info.video.height === Number(c.quality) : info.video === null;
-    const okAudio = info.audio?.codec_name === c.expectAudio;
+    const okAudio = c.expectAudio ? info.audio?.codec_name === c.expectAudio : info.audio === null;
+    const okName = c.audio === "without" ? download.suggestedFilename().includes("(video only)") : !download.suggestedFilename().includes("(video only)");
     // Video clips start at the keyframe before `start` and end 1 s after `end`; audio clips are exact.
     const okDuration = c.expectVideo ? info.duration >= requested + 0.5 && info.duration <= requested + 8 : Math.abs(info.duration - requested) < 0.5;
-    const ok = okVideo && okAudio && okDuration;
+    const ok = okVideo && okAudio && okDuration && okName;
     if (!ok) failures += 1;
     console.log(
-      `${ok ? "PASS" : "FAIL"} ${c.format}${c.quality ? ` ${c.quality}p` : ""} ${c.start}-${c.end}: ${download.suggestedFilename()} | ${info.container} ` +
-        `video=${info.video ? `${info.video.codec_name} ${info.video.width}x${info.video.height}` : "none"} audio=${info.audio?.codec_name} ` +
+      `${ok ? "PASS" : "FAIL"} ${c.format}${c.quality ? ` ${c.quality}p` : ""}${c.audio === "without" ? " video-only" : ""} ${c.start}-${c.end}: ${download.suggestedFilename()} | ${info.container} ` +
+        `video=${info.video ? `${info.video.codec_name} ${info.video.width}x${info.video.height}` : "none"} audio=${info.audio?.codec_name || "none"} ` +
         `duration=${info.duration.toFixed(2)}s (requested ${requested}s) | ${((Date.now() - started) / 1000).toFixed(1)}s | estimate: ${estimate} | ${done}`,
     );
   }

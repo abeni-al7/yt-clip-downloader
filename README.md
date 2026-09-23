@@ -73,12 +73,12 @@ Browser (Vercel, static)                 API (Render, Docker)                   
 3. Chrome's Safety Check will note that it “can't verify where this extension comes from” — that is what every unpacked extension gets; choose **Keep this extension**.
 4. Pin it: puzzle-piece menu → pin **YouTube Clip Download**.
 
-`npm run zip` produces `extension/dist/yt-clip-extension.zip` if you want to carry the same folder to another machine (unzip, then Load unpacked). The Chrome Web Store is not involved.
+`npm run zip` produces `extension/dist/yt-clip-extension-<version>.zip` if you want to carry the same folder to another machine (unzip, then Load unpacked). The Chrome Web Store is not involved.
 
 ### Use
 
 - On any YouTube video page click the extension's toolbar icon: the clip page opens in a new tab with that video loaded (and the `t=` start time if the URL had one). Or click the icon anywhere and paste a link.
-- Set **Start** and **End** (`1:30`, `90`, `1m30s`, `1:02:03` all work), pick a **Format** (MP4, WebM, MP3, M4A, OGG, Opus) and, for video, a **Quality** — the list shows exactly what YouTube offers for that video and container. The estimated size updates as you type.
+- Set **Start** and **End** (`1:30`, `90`, `1m30s`, `1:02:03` all work), pick a **Format** (MP4, WebM, MP3, M4A, OGG, Opus) and, for video, a **Quality** — the list shows exactly what YouTube offers for that video and container — and **Audio**: *With audio* or *Video only (no audio)*. Video-only clips skip the audio download entirely and are saved with a `(video only)` marker in the file name. The estimated size updates as you type.
 - Click **Download clip**. You see the bytes being fetched, then the cut; the file is saved as `Title [HH-MM-SS-HH-MM-SS].ext`. A 15-second 720p clip takes a few seconds.
 
 As in the web version, video is never re-encoded: the clip starts at the nearest keyframe before your start (up to ~5 s early; the page tells you the actual start) and ends one second after your end. Audio-only clips are cut exactly.
@@ -114,7 +114,7 @@ No `tabs`, `cookies`, `downloads`, `storage` or `<all_urls>`. Requests are sent 
 ```bash
 cd extension
 npm test                # unit tests: link parsing, timestamps, format selection, sidx/Cues parsers (ffmpeg fixtures)
-npm run test:e2e        # real Chrome + real YouTube: loads the unpacked extension and cuts six clips (needs network)
+npm run test:e2e        # real Chrome + real YouTube: loads the unpacked extension and cuts eight clips (needs network)
 HEADED=1 npm run test:e2e   # same, watching the browser
 ```
 

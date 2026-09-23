@@ -12,6 +12,7 @@ export function sanitizeTitle(title) {
   return cleaned.slice(0, MAX_TITLE_CHARS).replace(/[ .]+$/, "") || "clip";
 }
 
-export function downloadFilename(title, startS, endS, extension) {
-  return `${sanitizeTitle(title)} [${formatHmsForFilename(startS)}-${formatHmsForFilename(endS)}].${extension}`;
+export function downloadFilename(title, startS, endS, extension, { videoOnly = false } = {}) {
+  const marker = videoOnly ? " (video only)" : "";
+  return `${sanitizeTitle(title)} [${formatHmsForFilename(startS)}-${formatHmsForFilename(endS)}]${marker}.${extension}`;
 }

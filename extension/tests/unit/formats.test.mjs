@@ -94,3 +94,16 @@ test("planClip validates the request and chooses sources", () => {
   assert.throws(() => planClip(VIDEO, { outputKey: "webm", height: null, startS: 0, endS: 10 }), /Choose a resolution/);
   assert.throws(() => planClip(VIDEO, { outputKey: "gif", height: null, startS: 0, endS: 10 }), /Choose an output format/);
 });
+
+test("video clips can leave the audio out", () => {
+  const plan = planClip(VIDEO, { outputKey: "webm", height: 1080, startS: 10, endS: 20, withAudio: false });
+  assert.equal(plan.videoFormat.itag, 303);
+  assert.equal(plan.audioFormat, null);
+  assert.equal(plan.estimatedBytes, estimateBytes(plan.videoFormat, null, 15), "estimate counts the video track only");
+
+  const silent = { ...VIDEO, formats: FORMATS.filter((f) => !f.acodec) };
+  assert.throws(() => planClip(silent, { outputKey: "mp4", height: 720, startS: 0, endS: 10 }), /choose “Video only”/);
+  assert.equal(planClip(silent, { outputKey: "mp4", height: 720, startS: 0, endS: 10, withAudio: false }).audioFormat, null);
+  // Audio-only outputs ignore the flag.
+  assert.equal(planClip(VIDEO, { outputKey: "mp3", height: null, startS: 0, endS: 10, withAudio: false }).audioFormat.itag, 251);
+});

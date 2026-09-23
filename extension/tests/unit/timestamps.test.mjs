@@ -28,4 +28,5 @@ test("file names are safe and carry the window", () => {
   assert.equal(sanitizeTitle("..."), "clip");
   assert.equal(sanitizeTitle("x".repeat(200)).length, 120);
   assert.equal(downloadFilename("My Video", 5, 65, "mp4"), "My Video [00-00-05-00-01-05].mp4");
+  assert.equal(downloadFilename("My Video", 5, 65, "mp4", { videoOnly: true }), "My Video [00-00-05-00-01-05] (video only).mp4");
 });

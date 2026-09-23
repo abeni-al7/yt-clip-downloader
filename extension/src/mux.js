@@ -27,29 +27,33 @@ export class Muxer {
   }
 
   /**
-   * `video`/`audio` are `{ bytes, t0, format }` (t0 = time of their first segment) or null.
-   * Returns `{ bytes, mime, ext }`.
+   * `video`/`audio` are `{ bytes, t0, format }` (t0 = time of their first segment) or null;
+   * at least one is given. Returns `{ bytes, mime, ext }`.
    */
   async cut({ video, audio, outputKey, startS, endS, onProgress }) {
     await this.load();
     const output = OUTPUTS[outputKey];
     const outName = `clip.${output.ext}`;
+    const videoIn = video ? `v.${video.format.container}` : null;
+    const audioIn = audio ? `a.${audio.format.container === "mp4" ? "m4a" : "webm"}` : null;
     const args = ["-hide_banner", "-loglevel", "error", "-nostdin"];
-    const audioIn = `a.${audio.format.container === "mp4" ? "m4a" : "webm"}`;
 
     if (video) {
-      // The video starts at its keyframe t0; the audio is seeked to that same instant.
-      const videoIn = `v.${video.format.container}`;
       await this.ffmpeg.writeFile(videoIn, video.bytes);
-      await this.ffmpeg.writeFile(audioIn, audio.bytes);
-      args.push("-i", videoIn, "-ss", seconds(Math.max(0, video.t0 - audio.t0)), "-i", audioIn);
-      args.push("-map", "0:v:0", "-map", "1:a:0", "-t", seconds(endS + END_PADDING_S - video.t0));
-      args.push("-c:v", "copy", ...audioArgs(outputKey, audio.format));
-    } else {
-      await this.ffmpeg.writeFile(audioIn, audio.bytes);
-      args.push("-ss", seconds(Math.max(0, startS - audio.t0)), "-i", audioIn, "-vn", "-t", seconds(endS - startS));
-      args.push(...audioArgs(outputKey, audio.format));
+      args.push("-i", videoIn);
     }
+    if (audio) {
+      await this.ffmpeg.writeFile(audioIn, audio.bytes);
+      // With video, the audio is seeked to the video's keyframe t0; alone, to the requested start.
+      args.push("-ss", seconds(Math.max(0, (video ? video.t0 : startS) - audio.t0)), "-i", audioIn);
+    }
+    if (video) {
+      args.push("-map", "0:v:0", ...(audio ? ["-map", "1:a:0"] : ["-an"]));
+      args.push("-t", seconds(endS + END_PADDING_S - video.t0), "-c:v", "copy");
+    } else {
+      args.push("-vn", "-t", seconds(endS - startS));
+    }
+    if (audio) args.push(...audioArgs(outputKey, audio.format));
     args.push(...containerArgs(outputKey), "-avoid_negative_ts", "make_zero", "-y", outName);
 
     this.logs = [];
@@ -62,11 +66,11 @@ export class Muxer {
       this.ffmpeg.off("progress", onFfmpegProgress);
     }
     if (code !== 0) {
-      await this.cleanup([video && `v.${video.format.container}`, audioIn, outName]);
+      await this.cleanup([videoIn, audioIn, outName]);
       throw new Error(`ffmpeg failed (exit ${code}): ${this.logs.slice(-3).join(" | ") || "no details"}`);
     }
     const bytes = await this.ffmpeg.readFile(outName);
-    await this.cleanup([video && `v.${video.format.container}`, audioIn, outName]);
+    await this.cleanup([videoIn, audioIn, outName]);
     return { bytes, mime: output.mime, ext: output.ext };
   }
 

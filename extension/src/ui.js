@@ -29,6 +29,7 @@ const el = {
   format: $("format"),
   qualityField: $("quality-field"),
   quality: $("quality"),
+  audioField: $("audio-field"),
   estimate: $("estimate"),
   download: $("download"),
   cancel: $("cancel"),
@@ -113,6 +114,7 @@ function showVideo(startHintS) {
 function fillQualities() {
   const output = OUTPUTS[el.format.value];
   show(el.qualityField, output.isVideo);
+  show(el.audioField, output.isVideo);
   if (!output.isVideo) {
     updateEstimate();
     return;
@@ -134,12 +136,17 @@ function fillQualities() {
   else updateEstimate();
 }
 
+function withAudio() {
+  return el.clipForm.elements.audio.value !== "without";
+}
+
 function currentRequest() {
   return {
     outputKey: el.format.value,
     height: OUTPUTS[el.format.value].isVideo ? Number(el.quality.value) : null,
     startS: parseTimestamp(el.start.value),
     endS: parseTimestamp(el.end.value),
+    withAudio: withAudio(),
   };
 }
 
@@ -147,7 +154,12 @@ function updateEstimate() {
   if (!video) return;
   try {
     const plan = planClip(video, currentRequest());
-    const tracks = [plan.videoFormat && `${plan.videoFormat.height}p ${plan.videoFormat.vcodec}`, `${plan.audioFormat.acodec} audio`].filter(Boolean).join(" + ");
+    const tracks = [
+      plan.videoFormat && `${plan.videoFormat.height}p ${plan.videoFormat.vcodec}`,
+      plan.audioFormat ? `${plan.audioFormat.acodec} audio` : "no audio",
+    ]
+      .filter(Boolean)
+      .join(" + ");
     const warning = plan.estimatedBytes > MAX_BYTES ? " — too large to assemble in memory; pick a lower quality or a shorter range" : plan.estimatedBytes > WARN_BYTES ? " — large; this can take a while" : "";
     el.estimate.textContent = `About ${humanBytes(plan.estimatedBytes)} · ${formatHms(plan.endS - plan.startS)} · ${tracks}${warning}`;
     el.download.disabled = plan.estimatedBytes > MAX_BYTES;
@@ -196,7 +208,8 @@ async function download() {
   reportProgress({ phase: "fetch", loaded: 0, total: 0 });
   try {
     const result = await runClip(plan, muxer, { signal: abort.signal, report: reportProgress });
-    const filename = downloadFilename(video.title, plan.startS, plan.endS, result.ext);
+    const videoOnly = Boolean(plan.videoFormat) && !plan.audioFormat;
+    const filename = downloadFilename(video.title, plan.startS, plan.endS, result.ext, { videoOnly });
     saveFile(result.bytes, result.mime, filename);
     const snapped = result.clipStartS < plan.startS - 0.5 ? ` The clip starts at ${formatHms(Math.floor(result.clipStartS))}, the nearest keyframe before your start.` : "";
     el.done.textContent = `Saved “${filename}” (${humanBytes(result.bytes.length)}).${snapped}`;
@@ -245,6 +258,7 @@ el.cancel.addEventListener("click", cancel);
 el.format.addEventListener("change", fillQualities);
 for (const input of [el.start, el.end, el.quality]) input.addEventListener("input", updateEstimate);
 el.quality.addEventListener("change", updateEstimate);
+el.audioField.addEventListener("change", updateEstimate);
 
 (async () => {
   try {

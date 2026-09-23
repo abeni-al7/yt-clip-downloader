@@ -13,7 +13,7 @@ export class ClipError extends Error {
 }
 
 /** Validate the request against the resolved video and choose the source formats. */
-export function planClip(video, { outputKey, height, startS, endS }) {
+export function planClip(video, { outputKey, height, startS, endS, withAudio = true }) {
   const output = OUTPUTS[outputKey];
   if (!output) throw new ClipError("invalid_format", "Choose an output format.");
   if (!Number.isInteger(startS) || !Number.isInteger(endS) || startS < 0) throw new ClipError("invalid_range", "Start and end must be timestamps.");
@@ -27,8 +27,17 @@ export function planClip(video, { outputKey, height, startS, endS }) {
     videoFormat = pickVideo(video.formats, output.container, height);
     if (!videoFormat) throw new ClipError("unsupported_resolution", `${height}p is not available as ${output.label}.`);
   }
-  const audioFormat = pickAudio(video.formats, outputKey);
-  if (!audioFormat) throw new ClipError("no_audio_track", "This video has no audio track.");
+  // Audio-only outputs always need audio; video outputs can leave it out.
+  let audioFormat = null;
+  if (!output.isVideo || withAudio) {
+    audioFormat = pickAudio(video.formats, outputKey);
+    if (!audioFormat) {
+      throw new ClipError(
+        "no_audio_track",
+        output.isVideo ? "This video has no audio track — choose “Video only”." : "This video has no audio track.",
+      );
+    }
+  }
   return {
     output,
     outputKey,
@@ -80,8 +89,10 @@ export async function runClip(plan, muxer, { signal, report = () => {} } = {}) {
     video = await fetchTrack(plan.videoFormat, plan.startS, to, { signal, onBytes, onPlanned });
   }
   // Audio starts where the video does (its keyframe), so the lead-in has sound too.
-  const audioFrom = video ? video.t0 : plan.startS;
-  const audio = await fetchTrack(plan.audioFormat, audioFrom, to, { signal, onBytes, onPlanned });
+  let audio = null;
+  if (plan.audioFormat) {
+    audio = await fetchTrack(plan.audioFormat, video ? video.t0 : plan.startS, to, { signal, onBytes, onPlanned });
+  }
 
   report({ phase: "mux", loaded: 0, total: 1 });
   const result = await muxer.cut({
