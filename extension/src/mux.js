@@ -44,8 +44,10 @@ export class Muxer {
     }
     if (audio) {
       await this.ffmpeg.writeFile(audioIn, audio.bytes);
-      // With video, the audio is seeked to the video's keyframe t0; alone, to the requested start.
-      args.push("-ss", seconds(Math.max(0, (video ? video.t0 : startS) - audio.t0)), "-i", audioIn);
+      // With video, the audio is aligned to the video's keyframe t0 (seeked when it starts earlier,
+      // delayed when its first segment starts later); alone, it is seeked to the requested start.
+      const lead = (video ? video.t0 : startS) - audio.t0;
+      args.push(...(lead >= 0 ? ["-ss", seconds(lead)] : ["-itsoffset", seconds(-lead)]), "-i", audioIn);
     }
     if (video) {
       args.push("-map", "0:v:0", ...(audio ? ["-map", "1:a:0"] : ["-an"]));

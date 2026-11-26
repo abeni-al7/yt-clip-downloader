@@ -1,8 +1,8 @@
 {
   "name": "yt-clip-extension",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "private": true,
-  "description": "Chrome extension (Manifest V3) that cuts a YouTube clip inside the browser: InnerTube embedded-player client, yt-dlp's EJS challenge solver and ffmpeg.wasm. Load unpacked from this folder.",
+  "description": "Chrome extension (Manifest V3) that cuts a YouTube clip inside the browser: InnerTube embedded-player client, SABR streaming (googlevideo), yt-dlp's EJS challenge solver and ffmpeg.wasm. Load unpacked from this folder.",
   "type": "module",
   "scripts": {
     "vendor": "node scripts/vendor.mjs",
@@ -14,6 +14,8 @@
   "devDependencies": {
     "@ffmpeg/core": "0.12.10",
     "@ffmpeg/ffmpeg": "0.12.15",
+    "esbuild": "^0.28.2",
+    "googlevideo": "5.0.1",
     "playwright-core": "^1.58.0"
   }
 }

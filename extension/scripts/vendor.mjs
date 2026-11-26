@@ -2,8 +2,11 @@
 //   - ffmpeg.wasm (@ffmpeg/ffmpeg ESM client + @ffmpeg/core ESM core, ~32 MB)
 //   - yt-dlp's EJS challenge solver (lib.min.js + core.min.js) from the backend's locked venv,
 //     so the extension solves YouTube's n/sig challenges with exactly the code yt-dlp uses.
-import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+//   - googlevideo (YouTube's SABR streaming protocol) with its protobuf runtime, bundled by esbuild
+//     into one ES module, since extension pages load modules by path and cannot resolve npm names.
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
+import { build } from "esbuild";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -15,6 +18,7 @@ rmSync(vendor, { recursive: true, force: true });
 mkdirSync(join(vendor, "ffmpeg"), { recursive: true });
 mkdirSync(join(vendor, "ffmpeg-core"), { recursive: true });
 mkdirSync(join(vendor, "ejs"), { recursive: true });
+mkdirSync(join(vendor, "googlevideo"), { recursive: true });
 
 for (const name of readdirSync(join(nodeModules, "@ffmpeg/ffmpeg/dist/esm"))) {
   if (/\.(js|mjs)$/.test(name)) cpSync(join(nodeModules, "@ffmpeg/ffmpeg/dist/esm", name), join(vendor, "ffmpeg", name));
@@ -42,7 +46,22 @@ const ejsVersion = execFileSync(
 ).trim();
 writeFileSync(join(vendor, "ejs", "VERSION"), `${ejsVersion}\n`);
 
-const total = ["ffmpeg", "ffmpeg-core", "ejs"]
+await build({
+  entryPoints: [join(root, "scripts", "googlevideo-entry.mjs")],
+  outfile: join(vendor, "googlevideo", "googlevideo.js"),
+  bundle: true,
+  format: "esm",
+  platform: "browser",
+  target: "chrome116",
+  minify: true,
+  legalComments: "none",
+  logLevel: "warning",
+});
+cpSync(join(nodeModules, "googlevideo", "LICENSE"), join(vendor, "googlevideo", "LICENSE"));
+const googlevideoVersion = JSON.parse(readFileSync(join(nodeModules, "googlevideo", "package.json"), "utf8")).version;
+writeFileSync(join(vendor, "googlevideo", "VERSION"), `${googlevideoVersion}\n`);
+
+const total = ["ffmpeg", "ffmpeg-core", "ejs", "googlevideo"]
   .flatMap((dir) => readdirSync(join(vendor, dir)).map((name) => statSync(join(vendor, dir, name)).size))
   .reduce((a, b) => a + b, 0);
-console.log(`vendor/ ready (${(total / 1e6).toFixed(1)} MB): ffmpeg.wasm + yt-dlp-ejs ${ejsVersion}`);
+console.log(`vendor/ ready (${(total / 1e6).toFixed(1)} MB): ffmpeg.wasm + yt-dlp-ejs ${ejsVersion} + googlevideo ${googlevideoVersion}`);

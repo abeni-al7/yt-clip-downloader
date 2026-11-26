@@ -57,11 +57,11 @@ Browser (Vercel, static)                 API (Render, Docker)                   
 
 ## Chrome extension (no server)
 
-`extension/` is a Manifest V3 extension that does the whole job **inside Chrome**: it talks to YouTube the way an embedded player on a third-party site does, fetches only the byte ranges of the segments your clip needs, and cuts/muxes them with ffmpeg compiled to WebAssembly. Nothing leaves your machine except the requests to YouTube, made from your own (residential) IP — so it is not affected by the bot check that blocks cloud hosts such as Render. No account, no cookies, nothing stored; the file lands in your Downloads folder.
+`extension/` is a Manifest V3 extension that does the whole job **inside Chrome**: it talks to YouTube the way an embedded player on a third-party site does, streams only the segments around your clip over YouTube's SABR protocol, and cuts/muxes them with ffmpeg compiled to WebAssembly. Nothing leaves your machine except the requests to YouTube, made from your own (residential) IP — so it is not affected by the bot check that blocks cloud hosts such as Render. No account, no cookies, nothing stored; the file lands in your Downloads folder.
 
 ### Install (load unpacked)
 
-1. Fetch the two third-party runtimes the extension ships with — ffmpeg.wasm and yt-dlp's challenge solver (the solver is taken from the backend's locked `yt-dlp-ejs`, so both halves of the project agree on the version):
+1. Fetch the third-party runtimes the extension ships with — ffmpeg.wasm, yt-dlp's challenge solver (taken from the backend's locked `yt-dlp-ejs`, so both halves of the project agree on the version) and [googlevideo](https://github.com/LuanRT/googlevideo), the SABR client (bundled into one file with esbuild):
 
    ```bash
    cd extension
@@ -78,7 +78,7 @@ Browser (Vercel, static)                 API (Render, Docker)                   
 ### Use
 
 - On any YouTube video page click the extension's toolbar icon: the clip page opens in a new tab with that video loaded (and the `t=` start time if the URL had one). Or click the icon anywhere and paste a link.
-- Set **Start** and **End** (`1:30`, `90`, `1m30s`, `1:02:03` all work), pick a **Format** (MP4, WebM, MP3, M4A, OGG, Opus) and, for video, a **Quality** — the list shows exactly what YouTube offers for that video and container — and **Audio**: *With audio* or *Video only (no audio)*. Video-only clips skip the audio download entirely and are saved with a `(video only)` marker in the file name. The estimated size updates as you type.
+- Set **Start** and **End** (`1:30`, `90`, `1m30s`, `1:02:03` all work), pick a **Format** (MP4, WebM, MP3, M4A, OGG, Opus) and, for video, a **Quality** — the list shows exactly what YouTube offers for that video and container — and **Audio**: *With audio* or *Video only (no audio)*. Video-only clips leave the audio out of the file and are saved with a `(video only)` marker in the file name (YouTube's SABR server no longer streams video without an audio track, so the smallest audio stream comes along and is discarded). The estimated size updates as you type.
 - Click **Download clip**. You see the bytes being fetched, then the cut; the file is saved as `Title [HH-MM-SS-HH-MM-SS].ext`. A 15-second 720p clip takes a few seconds.
 
 As in the web version, video is never re-encoded: the clip starts at the nearest keyframe before your start (up to ~5 s early; the page tells you the actual start) and ends one second after your end. Audio-only clips are cut exactly.
@@ -86,9 +86,9 @@ As in the web version, video is never re-encoded: the clip starts at the nearest
 ### How it works
 
 1. **Video page** — `GET https://www.youtube.com/embed/<id>` gives the embedded player's configuration (client context, visitor id, the player script's URL). The player script is fetched for its signature timestamp.
-2. **Streams** — `POST https://www.youtube.com/youtubei/v1/player` as the `WEB_EMBEDDED_PLAYER` client, telling YouTube the player is embedded on a third-party site. This is the client that needs neither a PO token nor cookies. YouTube answers with every adaptive stream (video-only and audio-only files, each with the byte ranges of its header and its segment index).
-3. **Challenges** — stream URLs carry two obfuscated parameters (`n` and, for some videos, a signature) that must be transformed by code from YouTube's player script. The extension runs [yt-dlp's EJS solver](https://github.com/yt-dlp/ejs) on that script inside a sandboxed page (the only extension context allowed to compile code) and rewrites the URLs.
-4. **Segments** — for the chosen video and audio streams it downloads the header and the index (an ISO BMFF `sidx` box for MP4, Matroska `Cues` for WebM), works out which segments overlap your range, and fetches just those with `Range` requests in ≤8 MiB pieces.
+2. **Streams** — `POST https://www.youtube.com/youtubei/v1/player` as the `WEB_EMBEDDED_PLAYER` client, telling YouTube the player is embedded on a third-party site. This is the client that needs neither a PO token nor cookies. YouTube answers with every adaptive stream's metadata (video-only and audio-only formats) and a SABR streaming URL. The formats carry **no direct download URLs**: YouTube now serves this client (and its other web clients) over SABR only.
+3. **Challenge** — the streaming URL carries an obfuscated `n` parameter that must be transformed by code from YouTube's player script. The extension runs [yt-dlp's EJS solver](https://github.com/yt-dlp/ejs) on that script inside a sandboxed page (the only extension context allowed to compile code) and rewrites the URL.
+4. **Segments (SABR)** — [googlevideo](https://github.com/LuanRT/googlevideo)'s `SabrStream` posts protobuf requests to the streaming URL, starting at your start time, and receives UMP-framed init and media segments for the chosen video and audio formats. The extension keeps them until both tracks reach your end time, then stops the stream. No PO token is needed. WebM init segments carry the whole file's `Cues` index, which would send ffmpeg's seek past the end of the partial data, so it is overwritten with a `Void` element of the same size.
 5. **Cut** — header + segments are handed to ffmpeg.wasm in memory: video copied, audio copied when the container carries it (AAC in MP4/M4A, Opus in WebM/Opus) and otherwise encoded (MP3 with LAME, OGG with Vorbis), `-t` trims the end. The result is offered as a download.
 
 A few request headers have to look like the embedded player's (`Referer`, `Origin`) and a page cannot set those itself, so the extension installs `declarativeNetRequest` **session rules scoped to its own tab** — your normal YouTube browsing is untouched, and the rules vanish when the tab closes.
@@ -113,14 +113,14 @@ No `tabs`, `cookies`, `downloads`, `storage` or `<all_urls>`. Requests are sent 
 
 ```bash
 cd extension
-npm test                # unit tests: link parsing, timestamps, format selection, sidx/Cues parsers (ffmpeg fixtures)
+npm test                # unit tests: link parsing, timestamps, format selection, WebM Cues fix-up (ffmpeg fixture)
 npm run test:e2e        # real Chrome + real YouTube: loads the unpacked extension and cuts eight clips (needs network)
 HEADED=1 npm run test:e2e   # same, watching the browser
 ```
 
 The e2e harness uses Playwright with your installed Google Chrome. Chrome 137+ ignores `--load-extension`, so it loads the folder through the DevTools protocol (`Extensions.loadUnpacked`, enabled by `--enable-unsafe-extension-debugging`); this only matters for automation — **Load unpacked** in `chrome://extensions` works as usual.
 
-Source map: [manifest.json](extension/manifest.json) · [src/youtube.js](extension/src/youtube.js) (embedded client) · [src/challenges.js](extension/src/challenges.js) + [src/sandbox.js](extension/src/sandbox.js) (EJS solver) · [src/segments.js](extension/src/segments.js) (sidx/Cues) · [src/clip.js](extension/src/clip.js) (job) · [src/mux.js](extension/src/mux.js) (ffmpeg.wasm) · [src/netrules.js](extension/src/netrules.js) (header rules) · [src/ui.js](extension/src/ui.js) (page).
+Source map: [manifest.json](extension/manifest.json) · [src/youtube.js](extension/src/youtube.js) (embedded client) · [src/challenges.js](extension/src/challenges.js) + [src/sandbox.js](extension/src/sandbox.js) (EJS solver) · [src/sabr.js](extension/src/sabr.js) (SABR download) · [src/webm.js](extension/src/webm.js) (Cues fix-up) · [src/clip.js](extension/src/clip.js) (job) · [src/mux.js](extension/src/mux.js) (ffmpeg.wasm) · [src/netrules.js](extension/src/netrules.js) (header rules) · [src/ui.js](extension/src/ui.js) (page).
 
 ## Repository layout
 

@@ -1,7 +1,6 @@
-// The end-to-end clip job: pick formats → read indexes → fetch only the needed segments → mux.
-import { concat, fetchRange } from "./fetcher.js";
+// The end-to-end clip job: pick formats → stream only the segments around the range (SABR) → mux.
 import { OUTPUTS, estimateBytes, pickAudio, pickVideo } from "./formats.js";
-import { chooseSegments, parseIndex } from "./segments.js";
+import { fetchTracks } from "./sabr.js";
 
 const END_PADDING_S = 1;
 
@@ -39,6 +38,7 @@ export function planClip(video, { outputKey, height, startS, endS, withAudio = t
     }
   }
   return {
+    video,
     output,
     outputKey,
     videoFormat,
@@ -49,50 +49,27 @@ export function planClip(video, { outputKey, height, startS, endS, withAudio = t
   };
 }
 
-async function readIndex(format, signal) {
-  const [init, index] = await Promise.all([
-    fetchRange(format.url, format.initRange.start, format.initRange.end, { signal }),
-    fetchRange(format.url, format.indexRange.start, format.indexRange.end, { signal }),
-  ]);
-  return { init, segments: parseIndex(format, init, index) };
-}
-
-/** Fetch init + the segments overlapping [from, to); returns `{ bytes, t0, format }`. */
-async function fetchTrack(format, from, to, { signal, onBytes, onPlanned }) {
-  const { init, segments } = await readIndex(format, signal);
-  const chosen = chooseSegments(segments, from, to);
-  const first = chosen[0];
-  const last = chosen[chosen.length - 1];
-  onPlanned?.(last.end - first.start + 1);
-  const media = await fetchRange(format.url, first.start, last.end, { signal, onBytes });
-  return { bytes: concat([init, media]), t0: first.t0, format };
-}
-
 /**
  * Run a planned clip. `report({ phase, loaded, total })` receives progress; `muxer` is a loaded Muxer.
  */
 export async function runClip(plan, muxer, { signal, report = () => {} } = {}) {
-  const to = plan.endS + END_PADDING_S;
-  let total = 0;
+  // Video clips run to one second past the end (the muxer cuts there); audio clips end exactly.
+  const to = plan.endS + (plan.videoFormat ? END_PADDING_S : 0);
+  // SABR does not announce sizes up front, so progress is measured against the estimate.
+  const total = Math.max(1, plan.estimatedBytes);
   let loaded = 0;
-  const onPlanned = (bytes) => {
-    total += bytes;
-    report({ phase: "fetch", loaded, total });
-  };
-  const onBytes = (n) => {
-    loaded += n;
-    report({ phase: "fetch", loaded, total });
-  };
-
-  let video = null;
-  if (plan.videoFormat) {
-    video = await fetchTrack(plan.videoFormat, plan.startS, to, { signal, onBytes, onPlanned });
-  }
-  // Audio starts where the video does (its keyframe), so the lead-in has sound too.
-  let audio = null;
-  if (plan.audioFormat) {
-    audio = await fetchTrack(plan.audioFormat, video ? video.t0 : plan.startS, to, { signal, onBytes, onPlanned });
-  }
+  report({ phase: "fetch", loaded, total });
+  const { video, audio } = await fetchTracks(plan.video, {
+    videoFormat: plan.videoFormat,
+    audioFormat: plan.audioFormat,
+    fromS: plan.startS,
+    toS: to,
+    signal,
+    onBytes: (n) => {
+      loaded += n;
+      report({ phase: "fetch", loaded, total: Math.max(total, loaded) });
+    },
+  });
 
   report({ phase: "mux", loaded: 0, total: 1 });
   const result = await muxer.cut({

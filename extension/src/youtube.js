@@ -1,5 +1,6 @@
 // YouTube's embedded-player client (what an <iframe> player on a third-party site uses):
-// embed page → ytcfg + player build → InnerTube `player` → formats with solved n/sig challenges.
+// embed page → ytcfg + player build → InnerTube `player` → formats plus a SABR streaming URL whose
+// `n` challenge is solved (YouTube serves this client over SABR only: formats have no direct URLs).
 import { EMBED_HOST } from "./netrules.js";
 import { normalizeAcodec, normalizeVcodec, parseMimeType } from "./formats.js";
 
@@ -13,10 +14,23 @@ export class ResolveError extends Error {
 
 const playerCache = new Map(); // player URL → { id, source, sts }
 
-async function fetchText(url, init) {
-  const response = await fetch(url, { credentials: "omit", ...init });
-  if (!response.ok) throw new ResolveError("extraction_failed", `YouTube answered ${response.status} for ${new URL(url).pathname}.`);
-  return response.text();
+const FETCH_TIMEOUT_MS = 20_000;
+const FETCH_ATTEMPTS = 3;
+
+/** GET a page or script. A stalled connection would otherwise hang forever, so each attempt has a deadline. */
+async function fetchText(url) {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      const response = await fetch(url, { credentials: "omit", signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+      if (!response.ok) throw new ResolveError("extraction_failed", `YouTube answered ${response.status} for ${new URL(url).pathname}.`);
+      return await response.text();
+    } catch (error) {
+      if (error instanceof ResolveError) throw error;
+      if (attempt >= FETCH_ATTEMPTS) {
+        throw new ResolveError("network", `Could not reach YouTube (${new URL(url).pathname}): ${error?.name === "TimeoutError" ? "timed out" : error?.message || error}.`);
+      }
+    }
+  }
 }
 
 export function parseYtcfg(html) {
@@ -75,32 +89,26 @@ export function classifyPlayability(playerResponse) {
   return new ResolveError("video_unavailable", reason ? `YouTube says: ${reason}` : `YouTube refused to play this video (${status || "no status"}).`, reason);
 }
 
-function decodeUrl(format) {
-  if (format.url) {
-    const url = new URL(format.url);
-    return { url, s: null, sp: null };
-  }
-  const cipher = format.signatureCipher || format.cipher;
-  if (!cipher) return null;
-  const params = new URLSearchParams(cipher);
-  if (!params.get("url")) return null;
-  return { url: new URL(params.get("url")), s: params.get("s"), sp: params.get("sp") || "signature" };
-}
-
-/** Normalise one adaptive format; null when it cannot be range-fetched (OTF, DRM, no index). */
+/**
+ * Normalise one adaptive format; null when it cannot be used (DRM, unknown container). YouTube now
+ * serves these clients over SABR only, so formats carry no URL: `raw` is kept for the SABR request.
+ */
 export function normalizeFormat(raw) {
-  if (raw.type === "FORMAT_STREAM_TYPE_OTF" || raw.drmFamilies?.length || !raw.initRange || !raw.indexRange) return null;
-  const decoded = decodeUrl(raw);
-  if (!decoded) return null;
+  if (raw.drmFamilies?.length) return null;
   const mime = parseMimeType(raw.mimeType);
-  if (!["mp4", "webm"].includes(mime.container)) return null;
+  if (!["mp4", "webm"].includes(mime.container) || !["video", "audio"].includes(mime.kind)) return null;
   const isVideo = mime.kind === "video";
+  const vcodec = isVideo ? normalizeVcodec(mime.codecs) : null;
+  const acodec = isVideo ? null : normalizeAcodec(mime.codecs);
+  if (!vcodec && !acodec) return null;
+  // Audio variants a normal player would not pick (dubbed/descriptive tracks, dynamic range compression).
+  if (!isVideo && (raw.isDrc || raw.audioTrack?.audioIsDefault === false)) return null;
   return {
     itag: raw.itag,
     mimeType: raw.mimeType,
     container: mime.container,
-    vcodec: isVideo ? normalizeVcodec(mime.codecs) : null,
-    acodec: isVideo ? null : normalizeAcodec(mime.codecs),
+    vcodec,
+    acodec,
     height: isVideo ? raw.height || 0 : 0,
     width: isVideo ? raw.width || 0 : 0,
     fps: raw.fps || 0,
@@ -108,30 +116,27 @@ export function normalizeFormat(raw) {
     bitrate: Number(raw.averageBitrate || raw.bitrate || 0),
     contentLength: Number(raw.contentLength || 0),
     approxDurationMs: Number(raw.approxDurationMs || 0),
-    initRange: { start: Number(raw.initRange.start), end: Number(raw.initRange.end) },
-    indexRange: { start: Number(raw.indexRange.start), end: Number(raw.indexRange.end) },
-    decoded,
-    url: null,
+    raw,
   };
 }
 
-/** Apply solved challenges: `n` transform plus, for ciphered formats, the decrypted signature. */
-export function finalizeUrl(format, solved) {
-  const url = new URL(format.decoded.url);
+/** Apply the solved `n` challenge to the SABR streaming URL. */
+export function finalizeStreamingUrl(serverAbrStreamingUrl, solved) {
+  const url = new URL(serverAbrStreamingUrl);
   const n = url.searchParams.get("n");
   if (n) {
-    if (!solved.n.has(n)) throw new ResolveError("extraction_failed", "The n challenge for a format was not solved.");
+    if (!solved.n.has(n)) throw new ResolveError("extraction_failed", "The n challenge for the streaming URL was not solved.");
     url.searchParams.set("n", solved.n.get(n));
-  }
-  if (format.decoded.s) {
-    if (!solved.sig.has(format.decoded.s)) throw new ResolveError("extraction_failed", "The signature challenge for a format was not solved.");
-    url.searchParams.set(format.decoded.sp, solved.sig.get(format.decoded.s));
   }
   return url.toString();
 }
 
-/** Full resolution: metadata plus range-fetchable formats with final URLs. */
-export async function resolveVideo(videoId, solver, onStatus = () => {}) {
+/**
+ * One embedded-player `player` request: embed page → ytcfg + player build → InnerTube. Returns the
+ * raw response plus what a SABR session needs. `reloadPlaybackContext` is set when the media server
+ * asks for a fresh player response mid-stream.
+ */
+async function requestPlayer(videoId, solver, onStatus, reloadPlaybackContext) {
   onStatus("Reading the video page…");
   const html = await fetchText(`https://www.youtube.com/embed/${videoId}?html5=1`);
   const ytcfg = parseYtcfg(html);
@@ -143,6 +148,7 @@ export async function resolveVideo(videoId, solver, onStatus = () => {}) {
   const encryptedHostFlags = ytcfg.WEB_PLAYER_CONTEXT_CONFIGS?.WEB_PLAYER_CONTEXT_CONFIG_ID_EMBEDDED_PLAYER?.encryptedHostFlags;
 
   onStatus("Asking YouTube for the streams…");
+  const clientName = Number(ytcfg.INNERTUBE_CONTEXT_CLIENT_NAME || 56);
   const body = {
     context: { ...context, thirdParty: { ...(context.thirdParty || {}), embedUrl: EMBED_HOST } },
     videoId,
@@ -152,13 +158,14 @@ export async function resolveVideo(videoId, solver, onStatus = () => {}) {
         signatureTimestamp: player.sts,
         ...(encryptedHostFlags ? { encryptedHostFlags } : {}),
       },
+      ...(reloadPlaybackContext ? { reloadPlaybackContext } : {}),
     },
     contentCheckOk: true,
     racyCheckOk: true,
   };
   const headers = {
     "Content-Type": "application/json",
-    "X-YouTube-Client-Name": String(ytcfg.INNERTUBE_CONTEXT_CLIENT_NAME || 56),
+    "X-YouTube-Client-Name": String(clientName),
     "X-YouTube-Client-Version": context.client.clientVersion,
   };
   if (context.client.visitorData) headers["X-Goog-Visitor-Id"] = context.client.visitorData;
@@ -167,6 +174,9 @@ export async function resolveVideo(videoId, solver, onStatus = () => {}) {
     headers,
     body: JSON.stringify(body),
     credentials: "omit",
+    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+  }).catch((error) => {
+    throw new ResolveError("network", `Could not reach YouTube's player API: ${error?.name === "TimeoutError" ? "timed out" : error?.message || error}.`);
   });
   if (!response.ok) throw new ResolveError("extraction_failed", `YouTube's player API answered ${response.status}.`);
   const playerResponse = await response.json();
@@ -177,23 +187,33 @@ export async function resolveVideo(videoId, solver, onStatus = () => {}) {
     throw new ResolveError("extraction_failed", "YouTube answered with a different video.");
   }
 
+  const serverAbrStreamingUrl = playerResponse.streamingData?.serverAbrStreamingUrl;
+  const ustreamerConfig = playerResponse.playerConfig?.mediaCommonConfig?.mediaUstreamerRequestConfig?.videoPlaybackUstreamerConfig;
+  let streamingUrl = null;
+  if (serverAbrStreamingUrl && ustreamerConfig) {
+    onStatus("Solving YouTube's player challenge…");
+    const n = new URL(serverAbrStreamingUrl).searchParams.get("n");
+    const solved = await solver.solve(player.id, player.source, { n: n ? [n] : [], sig: [] });
+    streamingUrl = finalizeStreamingUrl(serverAbrStreamingUrl, solved);
+  }
+  return {
+    playerResponse,
+    sabr: streamingUrl
+      ? { streamingUrl, ustreamerConfig, clientInfo: { clientName, clientVersion: context.client.clientVersion } }
+      : null,
+  };
+}
+
+/** Full resolution: metadata, usable formats, and the SABR session (streaming URL + config) to fetch them. */
+export async function resolveVideo(videoId, solver, onStatus = () => {}) {
+  const { playerResponse, sabr } = await requestPlayer(videoId, solver, onStatus);
   const raw = playerResponse.streamingData?.adaptiveFormats || [];
   const formats = raw.map(normalizeFormat).filter(Boolean);
-  if (!formats.length) {
+  if (!formats.length || !sabr) {
     const drm = raw.length && raw.every((f) => f.drmFamilies?.length);
     if (drm) throw new ResolveError("drm_protected", "This video is DRM-protected.");
     throw new ResolveError("video_unavailable", "YouTube returned no downloadable streams for this video.");
   }
-
-  onStatus("Solving YouTube's player challenge…");
-  const challenges = { n: [], sig: [] };
-  for (const f of formats) {
-    const n = f.decoded.url.searchParams.get("n");
-    if (n) challenges.n.push(n);
-    if (f.decoded.s) challenges.sig.push(f.decoded.s);
-  }
-  const solved = await solver.solve(player.id, player.source, challenges);
-  for (const f of formats) f.url = finalizeUrl(f, solved);
 
   const details = playerResponse.videoDetails || {};
   const thumbnails = details.thumbnail?.thumbnails || [];
@@ -205,5 +225,14 @@ export async function resolveVideo(videoId, solver, onStatus = () => {}) {
     durationS: Math.max(1, Number(details.lengthSeconds || 0) || Math.round(Math.max(...formats.map((f) => f.approxDurationMs)) / 1000)),
     thumbnail: thumbnail || `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
     formats,
+    sabr: {
+      ...sabr,
+      // Called by the SABR stream when the media server wants a fresh player response.
+      reload: async (reloadPlaybackContext) => {
+        const fresh = await requestPlayer(videoId, solver, () => {}, reloadPlaybackContext);
+        if (!fresh.sabr) throw new ResolveError("extraction_failed", "YouTube's reloaded player response had no streaming URL.");
+        return fresh.sabr;
+      },
+    },
   };
 }

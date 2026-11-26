@@ -15,9 +15,6 @@ const fmt = (over) => ({
   bitrate: 0,
   contentLength: 1,
   approxDurationMs: 635_000,
-  initRange: { start: 0, end: 700 },
-  indexRange: { start: 701, end: 1500 },
-  url: "https://rr1---sn-test.googlevideo.com/videoplayback?itag=0",
   ...over,
 });
 export const FORMATS = [
